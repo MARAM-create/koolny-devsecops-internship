@@ -43,53 +43,86 @@ My three main projects:
 
 ## 1️⃣ Security-first CI/CD pipeline
 
+The pipeline runs on **GitLab CI** in 5 stages, for the backend and frontend services:
+
 ```mermaid
 flowchart LR
-    MR[Merge request] --> AI[🤖 AI code review<br/>PR-Agent]
-    MR --> P
-
-    subgraph P[GitLab CI pipeline]
-        direction LR
-        Q[Install & lint] --> SAST[SAST<br/>GitLab template]
-        Q --> SG[Semgrep]
-        Q --> SQ[SonarQube<br/>quality gate]
-        Q --> DEP[Trivy<br/>dependency scan]
-        SAST & SG & SQ & DEP --> R1[📄 Report 1<br/>dependencies]
-        R1 --> B[Docker build<br/>version from Git tag]
-        B --> IMG[Trivy<br/>image scan]
-        IMG --> R2[📄 Report 2<br/>container images]
+    subgraph S1[review]
+        CR[code_review<br/>🤖 PR-Agent]
     end
-
-    R2 --> D[Deploy over SSH<br/>docker compose]
-    D --> PROD[(VPS<br/>Nginx + Cloudflare)]
+    subgraph S2[sonar]
+        SQ[sonarqube-check]
+    end
+    subgraph S3[security]
+        SG[semgrep-sast]
+        TF[trivy-fs-scan]
+        PDF1[generate-security-pdf<br/>📄 report 1]
+    end
+    subgraph S4[build]
+        BB[build:backend]
+        BF[build:frontend]
+        TIB[trivy-image-backend]
+        TIF[trivy-image-frontend]
+    end
+    subgraph S5[deploy · manual approval]
+        DB[deploy:backend:production]
+        DF[deploy:frontend:production]
+    end
+    S1 --> S2 --> S3 --> S4 --> S5
+    SG & TF --> PDF1
+    BB --> TIB
+    BF --> TIF
+    TIB & TIF --> PDF2[📄 report 2<br/>container images]
+    S5 --> VPS[(VPS<br/>Nginx + Cloudflare)]
 ```
+
+| Security stages | Build & deploy stages |
+|---|---|
+| ![Review, sonar and security stages](docs/pipeline-security-stages.jpg) | ![Build and deploy stages](docs/pipeline-build-deploy.jpg) |
 
 ### The 5 security controls
 
-| # | Control | Tool | What it catches |
+| # | Control | Job | What it catches |
 |---|---|---|---|
-| 1 | **AI code review** | PR-Agent | Logic mistakes, risky changes and misconfigurations, commented directly on the merge request |
-| 2 | **SAST** | GitLab SAST template | Known insecure code patterns |
-| 3 | **Security rules** | Semgrep | Injection, unsafe APIs, hard-coded secrets, framework-specific issues |
-| 4 | **Code quality & security** | SonarQube | Bugs, vulnerabilities, code smells, with a quality gate that can block the pipeline |
-| 5 | **Vulnerability scanning** | Trivy | Vulnerable dependencies (before build) and vulnerable OS packages/libraries in images (after build) |
+| 1 | **AI code review** | `code_review` (PR-Agent) | Logic mistakes, risky changes and CI misconfigurations, posted as a review guide on the merge request |
+| 2 | **Code quality & security** | `sonarqube-check` | Bugs, vulnerabilities and code smells, rated by severity |
+| 3 | **SAST** | `semgrep-sast` | Insecure code patterns: injection, unsafe APIs, hard-coded secrets |
+| 4 | **Dependency scanning** | `trivy-fs-scan` | Known CVEs in npm dependencies, *before* anything is built |
+| 5 | **Container image scanning** | `trivy-image-backend` / `trivy-image-frontend` | CVEs in the built Docker images (OS packages and libraries) |
 
 ### Delivery steps
-- **Automated Docker builds** for every release
-- **Versioning from Git tags**: the image version matches the release tag, so every deployment can be traced back to its source
-- **Automated deployment** to the VPS over SSH with Docker Compose
+- **Docker builds** for the backend and frontend, **versioned from Git tags** so every deployment traces back to its source
+- **Manual approval gate**: production deploys only run when someone clicks to approve them
+- **Deployment to the VPS** over SSH with Docker Compose
+
+### 🤖 AI code review in action
+
+PR-Agent posts a **reviewer guide** on every merge request: estimated review effort, tests, security concerns and focus areas.
+
+![PR-Agent review on a merge request](docs/pr-agent-review.jpg)
+
+💡 **What surprised me:** it caught **mistakes in my own pipeline configuration**: duplicated `image:` and `services:` blocks in the Trivy jobs that would have broken CI parsing, and CSS that the PDF engine (WeasyPrint) would not render. Lesson: CI configuration deserves the same review as application code.
+
+### 📊 SonarQube analysis
+
+Issues are classified by software quality (security, reliability, maintainability) and severity, with an estimated fix effort.
+
+![SonarQube issues](docs/sonarqube-issues.jpg)
 
 ### 📄 Two PDF security reports
 
-Raw scanner output is hard to act on, so the pipeline turns findings into **PDF reports that show developers what to fix and in what order**:
+Raw scanner output is hard to act on, so the pipeline turns findings into **PDF reports** (HTML rendered with WeasyPrint) that show developers **what to fix and in what order**:
 
-| Report | When | Covers |
+| Report | When | What it shows |
 |---|---|---|
-| **Dependencies report** | Before the build | Vulnerable npm packages and code findings |
-| **Container images report** | After the build | Vulnerabilities in the built Docker images |
+| **Security scan report** | Before the build | Status banner (e.g. *Action needed*), totals by severity, and per-app tables (frontend, admin, mobile) split into **"Fix first: critical"** and **"High: recommended fixes"**, with the version that fixes each package |
+| **Image vulnerability report** | After the build | CRITICAL and HIGH findings for the backend and frontend images, generated from the Trivy image jobs |
 
-### 💡 What surprised me
-The AI code review **flagged mistakes in my own pipeline configuration** that I had missed. Lesson: CI configuration deserves the same review as application code.
+| Security scan report (dependencies) | Image vulnerability report |
+|---|---|
+| ![Security scan report](docs/security-report-dependencies.jpg) | ![Trivy image report](docs/trivy-image-report.jpg) |
+
+<sub>Package names are blurred on purpose: they describe a real production system.</sub>
 
 ---
 
